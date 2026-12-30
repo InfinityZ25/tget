@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -213,6 +215,56 @@ func TestRecoversFromKilledDaemon(t *testing.T) {
 	in.wantFiles(in.downloads, tor.Files)
 }
 
+func TestStopWhileOthersStartIt(t *testing.T) {
+	t.Parallel()
+	in := newInstall(t)
+	done, finished := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(finished)
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				_ = in.cmd("ls").Run() // may be cut off by the stop
+			}
+		}
+	}()
+	for range 3 {
+		time.Sleep(300 * time.Millisecond)
+		if _, stderr, err := in.run("stop"); err != nil {
+			t.Errorf("%v: %s", err, stderr)
+		}
+	}
+	close(done)
+	<-finished
+}
+
+func TestSlowTorrentURL(t *testing.T) {
+	t.Parallel()
+	in := newInstall(t)
+	asked := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		asked <- struct{}{}
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	exited := make(chan error, 1)
+	go func() {
+		_, _, err := in.run("info", srv.URL+"/x.torrent")
+		exited <- err
+	}()
+	<-asked
+	// A request that hangs must not keep the daemon from stopping.
+	began := time.Now()
+	if _, stderr, err := in.run("stop"); err != nil || time.Since(began) > 3*time.Second {
+		t.Errorf("took %v: %v: %s", time.Since(began), err, stderr)
+	}
+	if err := <-exited; err == nil {
+		t.Error("info succeeded")
+	}
+}
+
 func TestIdleDaemonExits(t *testing.T) {
 	t.Parallel()
 	in := newInstall(t)
@@ -247,4 +299,7 @@ func TestConcurrentStartsShareOneDaemon(t *testing.T) {
 			t.Error(err)
 		}
 	}
+	// Let the spare daemons notice they aren't needed, or one could take over
+	// after the cleanup has stopped the first.
+	time.Sleep(500 * time.Millisecond)
 }

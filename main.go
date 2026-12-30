@@ -226,9 +226,9 @@ func stopDaemon(home string) error {
 		return err
 	}
 	l.Close()
+	// Wait for this very process. Another client may start a new one right away.
 	for range 200 {
-		if unlock := tryLock(home); unlock != nil {
-			unlock()
+		if l.pid == 0 || errors.Is(syscall.Kill(l.pid, 0), syscall.ESRCH) {
 			return nil
 		}
 		time.Sleep(50 * time.Millisecond)

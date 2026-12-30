@@ -40,6 +40,7 @@ type hello struct {
 
 type welcome struct {
 	Build string `json:"build"`
+	PID   int    `json:"pid"`
 }
 
 // buildID tells whether the daemon runs the same executable as its client.
@@ -152,7 +153,7 @@ func serveConn(ctx context.Context, conn net.Conn, eng *engine.Engine, cfg confi
 	if err := json.Unmarshal(line, &h); err != nil {
 		return fmt.Errorf("bad hello: %w", err)
 	}
-	if err := json.NewEncoder(conn).Encode(welcome{Build: build}); err != nil {
+	if err := json.NewEncoder(conn).Encode(welcome{Build: build, PID: os.Getpid()}); err != nil {
 		return err
 	}
 	if h.Mode == "stop" {
@@ -210,6 +211,7 @@ type link struct {
 	*net.UnixConn
 	r     *bufio.Reader
 	stale bool // the daemon runs a different build than we do
+	pid   int
 }
 
 func (l *link) Read(p []byte) (int, error) { return l.r.Read(p) }
@@ -242,7 +244,7 @@ func connect(home, mode string) (*link, error) {
 		conn.Close()
 		return nil, fmt.Errorf("talking to the tget daemon: %w", err)
 	}
-	l.stale = w.Build != build
+	l.stale, l.pid = w.Build != build, w.PID
 	return l, nil
 }
 
